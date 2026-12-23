@@ -1000,7 +1000,15 @@ export default function WiringCanvas(props: Props) {
         aria-label="接线图画布"
         aria-description="方向键依次选择器件，Tab 进入其端口与导线，Esc 取消选择"
         onDoubleClickCapture={(event) => {
-          if (tool === 'pan') { event.preventDefault(); event.stopPropagation(); }
+          if (tool === 'pan') { event.preventDefault(); event.stopPropagation(); return; }
+          // Pressing a point captures the pointer, so the double click lands on the svg: look up what is really there.
+          const target = document.elementFromPoint(event.clientX, event.clientY);
+          const guide = target?.closest<SVGElement>('[data-waypoint-id]')?.dataset;
+          const connector = target?.closest<SVGElement>('[data-inline-connector-id]')?.dataset;
+          if (!guide && !connector) return;
+          event.stopPropagation();
+          if (guide) onWireWaypointChange(guide.wireId!, guide.waypointId!, undefined);
+          else onInlineConnectorRemove(connector!.inlineWireId!, connector!.inlineConnectorId!);
         }}
         onPointerDownCapture={(event) => {
           // Ctrl+click on a Mac opens the context menu; it must not also start a wire or a marquee.
@@ -1314,16 +1322,11 @@ export default function WiringCanvas(props: Props) {
                     data-waypoint-id={waypoint.id}
                     data-locked={waypoint.locked ?? false}
                     onPointerDown={startWaypointDrag}
-                    onDoubleClick={(e) => {
-                      if (e.button !== 0 || spaceRef.current) return;
-                      e.stopPropagation();
-                      onWireWaypointChange(waypoint.editorId, waypoint.id, undefined);
-                    }}
                   >
                     <circle r={13} fill="transparent" stroke={waypoint.locked ? '#dc2626' : '#7c3aed'} strokeWidth={1.8} strokeDasharray="4 3" />
                     <circle r={Math.max(16, 12 * hit / view.k)} fill="transparent" />
                     <text x={14} y={-10} fontSize={9} fontWeight={700} fill="#6d28d9" pointerEvents="none">{index + 1}</text>
-                    <title>{waypoint.locked ? '固定点已锁定；在属性面板解锁' : '拖动调整路径点；双击删除'}</title>
+                    <title>{waypoint.locked ? '固定点已锁定；右键可解锁' : '拖动调整；双击删除；右键可锁定'}</title>
                   </g>
                 ))}
               </g>
@@ -1658,7 +1661,7 @@ export default function WiringCanvas(props: Props) {
                 <rect x={-Math.max(point.covered ? 12 : w / 2 + 5, 12 / view.k)} y={-Math.max(point.covered ? 10 : h / 2 + 4, 12 / view.k)}
                   width={Math.max(point.covered ? 24 : w + 10, 24 / view.k)} height={Math.max(point.covered ? 20 : h + 8, 24 / view.k)} fill="transparent" />
                 <InlineConnectorMarker kind={kind} colors={colors} polarity={cableVisuals.get(wire.id)?.polarity} single={!cable} covered={point.covered} selected={selected} />
-                <title>{!point.fits ? `${label}：直线段长度不足` : point.covered ? `${label}（管内）` : label}</title>
+                <title>{!point.fits ? `${label}：直线段长度不足` : `${label}${point.covered ? '（管内）' : ''}；双击删除`}</title>
               </g>;
             });
           })}

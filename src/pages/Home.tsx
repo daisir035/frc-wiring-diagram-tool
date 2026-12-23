@@ -49,7 +49,6 @@ import {
   connectWireEnds,
   connectionIssue,
   compareWireEditors,
-  cableInlineConnectors,
   canInsertInlineConnector,
   updateInlineConnector,
   INLINE_CONNECTOR_STYLES,
@@ -305,7 +304,7 @@ function Workspace({ initial, backend, message, recovery }: WorkspaceSession) {
   const [ghost, setGhost] = useState<{ x: number; y: number } | null>(null);
   /** Last press inside the canvas, in page pixels. */
   const pointerRef = useRef({ x: 0, y: 0 });
-  const [menu, setMenu] = useState<{ x: number; y: number } & ({ kind: 'canvas' } | { kind: 'fuse'; uid: string; channel: number }) | null>(null);
+  const [menu, setMenu] = useState<{ x: number; y: number } & ({ kind: 'canvas'; guide?: { wireId: string; id: string; locked: boolean }; connector?: { wireId: string; id: string } } | { kind: 'fuse'; uid: string; channel: number }) | null>(null);
   const [clipboard, setClipboard] = useState<WorkspaceClipboard | null>(null);
   const [showCustom, setShowCustom] = useState(false);
   const [showBomSettings, setShowBomSettings] = useState(false);
@@ -365,9 +364,6 @@ function Workspace({ initial, backend, message, recovery }: WorkspaceSession) {
   )
     ? (selectedWireItems[0].routingStyle ?? 'standard')
     : undefined;
-  const selectedWireBundleSize = selectedWire?.bundleId
-    ? wires.filter((wire) => wire.bundleId === selectedWire.bundleId).length
-    : 1;
   const selectedBundleIds = new Set(selectedWireItems.map((wire) => wire.bundleId).filter((id): id is string => Boolean(id)));
   const canRestoreSelectedWiring = wires.some((wire) =>
     (Boolean(wire.control) || Boolean(wireWaypoints(wire).length)) &&
@@ -1433,6 +1429,9 @@ function Workspace({ initial, backend, message, recovery }: WorkspaceSession) {
     { key: 'delete', title: `删除 (${keyLabel('Delete')})`, icon: <Trash2 aria-hidden="true" />, danger: true, disabled: deletableSelectionCount === 0, onSelect: deleteSelection },
   ];
 
+  const removeInlineConnector = (wireId: string, connectorId: string) =>
+    setWires((current) => updateInlineConnector(current, wireId, connectorId, undefined, parts, partDefs));
+
   const openCanvasMenu = (event: { clientX: number; clientY: number }) => {
     if (placing) { setPlacing(null); return; }
     // The canvas captures the pointer, so look up what is under it instead of trusting event.target.
@@ -1440,6 +1439,17 @@ function Workspace({ initial, backend, message, recovery }: WorkspaceSession) {
     if (!target || !svgRef.current?.contains(target)) return;
     const wireId = target.closest('[data-wire-id]')?.getAttribute('data-wire-id');
     const partUid = target.closest('[data-part-uid]')?.getAttribute('data-part-uid');
+    const guide = target.closest<SVGElement>('[data-waypoint-id]')?.dataset;
+    const connector = target.closest<SVGElement>('[data-inline-connector-id]')?.dataset;
+    if (guide || connector) {
+      // Points on a wire get their own short menu; the wire stays selected.
+      setPendingFrom(null);
+      if (connector && !selectedWires.has(connector.inlineWireId!)) selectConnection(connector.inlineWireId!);
+      setMenu({ x: event.clientX, y: event.clientY, kind: 'canvas',
+        ...(guide ? { guide: { wireId: guide.wireId!, id: guide.waypointId!, locked: guide.locked === 'true' } }
+          : { connector: { wireId: connector!.inlineWireId!, id: connector!.inlineConnectorId! } }) });
+      return;
+    }
     setPendingFrom(null);
     if (wireId && !selectedWires.has(wireId)) selectConnection(wireId);
     else if (partUid && !selectedParts.has(partUid)) {
@@ -1452,8 +1462,19 @@ function Workspace({ initial, backend, message, recovery }: WorkspaceSession) {
     }
     setMenu({ x: event.clientX, y: event.clientY, kind: 'canvas' });
   };
-  const canvasItems: ToolMenuItem[] = selCount > 0 ? [
+  const pointMenu = menu?.kind === 'canvas' ? menu : undefined;
+  const canvasItems: ToolMenuItem[] = pointMenu?.guide ? [
+    { label: pointMenu.guide.locked ? '解锁固定点' : '锁定固定点', onSelect: () => applyWaypointsToWireGroup(pointMenu.guide!.wireId,
+      (points) => points.map((point) => point.id === pointMenu.guide!.id ? { ...point, locked: !point.locked } : point)) },
+    { label: '删除固定点', divider: true, danger: true, onSelect: () => changeWireWaypoint(pointMenu.guide!.wireId, pointMenu.guide!.id) },
+  ] : pointMenu?.connector ? [
+    { label: '删除接点', danger: true, onSelect: () => removeInlineConnector(pointMenu.connector!.wireId, pointMenu.connector!.id) },
+  ] : selCount > 0 ? [
     { label: '复制', hint: keyLabel('Ctrl+C'), onSelect: copySelection },
+    ...(selectedWire && selectedParts.size === 0 && pointMenu ? [{ label: '加固定点', onSelect: () => {
+      const rect = svgRef.current!.getBoundingClientRect();
+      addWireGuide(selectedWire.id, { x: (pointMenu.x - rect.left - view.x) / view.k, y: (pointMenu.y - rect.top - view.y) / view.k });
+    } }] : []),
     ...(partsOnly ? [
       { label: '旋转 90°', hint: 'R', disabled: !canRotateSelected, onSelect: rotateSelected },
       { label: shouldLockSelected ? '锁定' : '解锁', hint: 'L', onSelect: toggleLockSelected },
@@ -1635,7 +1656,7 @@ function Workspace({ initial, backend, message, recovery }: WorkspaceSession) {
               });
             }}
             onInlineConnectorChange={(wireId, connectorId, position, kind) => setWires((current) => updateInlineConnector(current, wireId, connectorId, position, parts, partDefs, kind))}
-            onInlineConnectorRemove={(wireId, connectorId) => setWires((current) => updateInlineConnector(current, wireId, connectorId, undefined, parts, partDefs))}
+            onInlineConnectorRemove={removeInlineConnector}
             onInlinePlacementComplete={() => setPendingInlineWireId(null)}
             onBundleEndpointsChange={(id, bundleEndpoints) => {
               setWires((current) => {
@@ -1876,11 +1897,9 @@ function Workspace({ initial, backend, message, recovery }: WorkspaceSession) {
           <WirePropertiesPanel
             pressureSide={pneumaticPressureSides(parts, wires, partDefs).get(selectedWire.id)}
             wire={selectedWire}
-            cableSize={cables.get(selectedWire.id)?.length ?? 1}
             parts={parts}
             partDefs={partDefs}
             rule={selectedWireRule}
-            bundleSize={selectedWireBundleSize}
             onChange={(changes) => setWires((current) => current.map((wire) => {
               if (wire.id !== selectedWire.id && !cables.get(selectedWire.id)?.some((item) => item.id === wire.id)) {
                 if (selectedWire.bundleId && wire.bundleId === selectedWire.bundleId && ('pathMode' in changes || 'cornerRadius' in changes)) {
@@ -1896,22 +1915,14 @@ function Workspace({ initial, backend, message, recovery }: WorkspaceSession) {
               };
             }))}
             onRoutingStyleChange={applyWireRoutingStyle}
-            inlineConnectors={cableInlineConnectors(selectedWire, cables)}
-            inlineSupported={canInsertInlineConnector(selectedWire, parts, partDefs, cables, inlineKind)}
-            inlineKind={inlineKind}
-            onInlineKindChange={(kind) => { setInlineKind(kind); setPendingInlineWireId(null); }}
-            inlinePlacement={pendingInlineWireId === selectedWire.id}
-            onAddInline={() => { setPendingFrom(null); setPendingInlineWireId((id) => id === selectedWire.id ? null : selectedWire.id); }}
-            onRemoveInline={(id) => setWires((current) => updateInlineConnector(current, selectedWire.id, id, undefined, parts, partDefs))}
-            onClearInline={() => setWires((current) => {
-              const ids = new Set((pairedWireGroups(current, parts, partDefs).get(selectedWire.id) ?? [selectedWire]).map((wire) => wire.id));
-              return current.map((wire) => ids.has(wire.id) ? { ...wire, inlineConnectors: undefined } : wire);
-            })}
-            onAddGuide={() => addWireGuide(selectedWire.id)}
-            onToggleWaypointLock={(id) => applyWaypointsToWireGroup(selectedWire.id, points => points.map(p => p.id === id ? { ...p, locked: !p.locked } : p))}
+            inlineKinds={(['terminal2x2', 'solder'] as const).filter((kind) => canInsertInlineConnector(selectedWire, parts, partDefs, cables, kind))}
+            inlinePlacing={pendingInlineWireId === selectedWire.id ? inlineKind : undefined}
+            onPlaceInline={(kind) => {
+              setPendingFrom(null);
+              setPendingInlineWireId(pendingInlineWireId === selectedWire.id && inlineKind === kind ? null : selectedWire.id);
+              setInlineKind(kind);
+            }}
             onWaypointTerminalChange={(waypointId, terminal) => changeWireWaypointTerminal(selectedWire.id, waypointId, terminal)}
-            onRemoveWaypoint={(waypointId) => changeWireWaypoint(selectedWire.id, waypointId)}
-            onClearWaypoints={() => selectedWire && applyWaypointsToWireGroup(selectedWire.id, (points) => points.filter((point) => point.kind === 'guide'))}
             onClose={() => { setSelectedWires(new Set()); setPendingInlineWireId(null); }}
           />
         )}

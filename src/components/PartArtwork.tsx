@@ -1,3 +1,4 @@
+import { DRAWING_FONT } from '../lib/drawingFont';
 import type { CSSProperties } from 'react';
 import type { FuseRating, PartDef } from '../lib/wiring';
 import { FUSE_COLOR, PORT_TYPE_COLOR, partAssetSrc, partImageSrc } from '../lib/wiring';
@@ -548,38 +549,59 @@ function Camera({ def }: { def: PartDef }) {
   );
 }
 
-/** Battery lug height in drawing units: wider than the thickest lead (6 AWG ≈ 4.8). */
-const BATTERY_LUG = 7;
+/** The battery is drawn at its real 181 × 76 mm footprint and scaled from there. */
+const BATTERY = { w: 181, h: 76, lead: 4.8 };
 
+/** 'gray' matches the real MK ES17-12 case; 'charcoal' matches the other dark enclosures. */
+const BATTERY_SKINS = {
+  gray: { base: '#cfd2d3', lid: '#e1e3e4', edge: '#83888c', step: '#a9adb0',
+    emboss: '#d1d4d6', negative: '#4a4b4d' },
+  charcoal: { base: '#323130', lid: '#3d3c3b', edge: '#1c1b1b', step: '#262525',
+    emboss: '#4a4948', negative: '#5a5958' },
+};
+const BATTERY_SKIN: keyof typeof BATTERY_SKINS = 'gray';
+
+/**
+ * MK ES17-12 from above, front edge down: plain raised lid, black and red terminal
+ * pockets and bolted leads, which run to the two saved connection points without crossing.
+ */
 function Battery({ def }: { def: PartDef }) {
-  const { w, h } = def;
-  const labelHeight = Math.min(h, w * 0.6);
+  const { w: W, h: H, lead } = BATTERY;
+  const c = BATTERY_SKINS[BATTERY_SKIN];
+  const sx = def.w / W;
+  const sy = def.h / H;
+  const textScale = Math.min(sx, sy);
+  const plus = def.ports.find((port) => port.type === 'pwr+')!.y * H;
+  const minus = def.ports.find((port) => port.type === 'pwr-')!.y * H;
+  const leads = [
+    { d: `M 20 57.5 H 36 Q 41 57.5 41 62.5 V 64 Q 41 69 46 69 H 165 Q 170 69 170 64 V ${minus + 5} Q 170 ${minus} 175 ${minus} H ${W}`, color: PORT_TYPE_COLOR['pwr-'] },
+    { d: `M 157 57.5 V ${plus + 5} Q 157 ${plus} 162 ${plus} H ${W}`, color: '#dc2626' },
+  ];
   return (
     <>
-      <rect x={1} y={h * 0.15} width={w - 2} height={h * 0.85 - 1} rx={2.5} fill="#eceee9" stroke="#71766f" strokeWidth={0.9} />
-      <path d={`M 2 ${h * 0.25} V 4 Q 2 2 4 2 H ${w - 4} Q ${w - 2} 2 ${w - 2} 4 V ${h * 0.25} Z`}
-        fill="#c4c8c0" stroke="#71766f" strokeWidth={0.9} />
-      <path d={`M ${w * 0.24} 4 V ${h * 0.16} H ${w * 0.76} V 4 M ${w * 0.42} 4 V ${h * 0.16} M ${w * 0.58} 4 V ${h * 0.16}`}
-        fill="none" stroke="#959c92" strokeWidth={1} />
-      <path d={`M 3 ${h * 0.29} H ${w - 3}`} stroke="#d1d5cc" strokeWidth={0.8} />
-      <g fill="#242824" textAnchor="middle" fontFamily="Arial, sans-serif">
-        <ellipse cx={w * 0.45} cy={h * 0.59} rx={w * 0.15} ry={h * 0.035} fill="none" stroke="#242824" strokeWidth={1.2} />
-        <text x={w * 0.45} y={h * 0.59} fontSize={labelHeight * 0.23} fontWeight={900} fontStyle="italic" letterSpacing={-1}>MK</text>
-        <text x={w * 0.45} y={h * 0.78} fontSize={labelHeight * 0.095} fontWeight={600} letterSpacing={0.2}>12V 18Ah</text>
+      <g transform={`scale(${sx} ${sy})`}>
+        <rect x={0.4} y={0.4} width={W - 0.8} height={H - 0.8} rx={3.5} fill={c.base} stroke={c.edge} strokeWidth={0.8} />
+        <rect x={3} y={46} width={34} height={27} rx={1.2} fill={c.negative} />
+        <rect x={144} y={46} width={34} height={27} rx={1.2} fill="#a92a2b" />
+        <path d="M 5 3 H 176 Q 178 3 178 5 V 42.5 H 142 V 73 H 39 V 42.5 H 3 V 5 Q 3 3 5 3 Z" fill={c.lid} stroke={c.edge} strokeWidth={0.5} />
+        <path d="M 3.2 43.5 H 39 M 142 43.5 H 177.8" stroke={c.step} strokeWidth={1.8} />
       </g>
-      {def.ports.map((port) => (
-        <text key={port.id} x={w - 14} y={port.y * h} textAnchor="end" dominantBaseline="middle"
-          fill={padColor(port.type)} fontFamily="Arial, sans-serif" fontSize={labelHeight * 0.104} fontWeight={600} letterSpacing={0}>
-          {port.type === 'pwr+' ? '+' : '−'}
-        </text>
-      ))}
-      {/* Terminal lugs sized for the 6 AWG main leads (4.8 wide), so the wire meets a lug at least as thick. */}
+      <g fontFamily={DRAWING_FONT} fontWeight={700}>
+        <text transform={`translate(${9 * sx} ${40 * sy}) scale(${textScale})`} fontSize={44} fill={c.emboss}>12V</text>
+      </g>
+      <g transform={`scale(${sx} ${sy})`} fill="none">
+        {leads.map(({ d, color }) => <path key={color} d={d} stroke={color} strokeWidth={lead} />)}
+        {[20, 157].map((x) => (
+          <g key={x}>
+            <circle cx={x} cy={57.5} r={3.6} fill="#c9b27a" stroke="#7d6a3a" strokeWidth={0.5} />
+            <path d={`M ${x - 2.1} 57.5 l 1.05 -1.8 h 2.1 l 1.05 1.8 l -1.05 1.8 h -2.1 z`} fill="#e4e7e8" stroke="#7b8084" strokeWidth={0.4} />
+          </g>
+        ))}
+      </g>
+      {/* Centred on the port, like every other port pad, so the wire continues out of the lead. */}
       {def.ports.map((port) => (
         <g key={`lug-${port.id}`} data-battery-lug={port.id}>
-          <circle cx={port.x * w - 3} cy={port.y * h} r={1.4} fill="#f8fafc" opacity={0.85} />
-          {/* Centred on the port, like every other port pad; it reads as a tab standing off the case. */}
-          <rect x={port.x * w - 5.5} y={port.y * h - BATTERY_LUG / 2} width={11} height={BATTERY_LUG} rx={1.2}
-            fill={padColor(port.type)} stroke="#f8fafc" strokeWidth={0.8} />
+          <rect x={port.x * def.w - 3} y={port.y * def.h - lead / 2} width={6} height={lead} fill={PORT_TYPE_COLOR[port.type]} />
         </g>
       ))}
     </>

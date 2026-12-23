@@ -1024,8 +1024,8 @@ const battery = vector({
   id: 'battery12v',
   name: '12V FRC 电池',
   category: '配电',
-  w: 160,
-  h: 96,
+  w: 181,
+  h: 76,
   displayWidth: 155,
   ports: [
     p('positive', '电池 +', 1, 0.4, 'pwr+', 'right'),
@@ -1742,6 +1742,13 @@ export function wireEngineeringIssues(wire: Wire, parts: PlacedPart[], defs: Rea
     }
   }
   return issues;
+}
+
+/** The first wire that leaves the battery's positive post for anything but the main breaker. */
+export function breakerBypass(wires: Wire[], parts: PlacedPart[]): Wire | undefined {
+  const partId = new Map(parts.map((part) => [part.uid, part.partId]));
+  return wires.find((wire) => [[wire.a, wire.b], [wire.b, wire.a]].some(([from, to]) =>
+    partId.get(from.uid) === 'battery12v' && from.portId === 'positive' && partId.get(to.uid) !== 'breaker120'));
 }
 
 export function connectWireEnds(wires: Wire[], from: WireEnd, to: WireEnd, parts: PlacedPart[], defs: ReadonlyMap<string, PartDef>, color: string) {

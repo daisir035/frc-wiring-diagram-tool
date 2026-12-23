@@ -1,4 +1,5 @@
 import { AlertTriangle, Cable, CheckCircle2, Lock, MapPinPlus, Plug, Ruler, Shield, Spline, Trash2, Unlock, X } from 'lucide-react';
+import Inspector from './Inspector';
 import { PRESSURE_SIDES } from '../lib/pneumaticZones';
 import type { PressureSide } from '../lib/pneumaticZones';
 import type {
@@ -22,7 +23,7 @@ import {
   WIRE_COLORS,
 } from '../lib/wiring';
 import { WireRoutingStylePicker } from './WireBundlePanel';
-import { ConnectionEndpoints } from './ConnectionList';
+import { ConnectionEndpoints } from './ConnectionEndpoints';
 
 interface Props {
   /** Side traced from the compressor, or the explicit one. */
@@ -151,7 +152,7 @@ export default function WirePropertiesPanel({ wire, pressureSide, cableSize, par
   };
 
   return (
-    <aside aria-label={pneumatic ? '气管属性' : '导线属性'} className="absolute inset-y-2 right-2 z-30 flex w-72 shrink-0 flex-col overflow-hidden rounded-xl border border-black/5 bg-white shadow-xl lg:static lg:h-full lg:z-auto lg:shadow-sm">
+    <Inspector label={pneumatic ? '气管属性' : '导线属性'}>
       <div className="flex min-h-16 shrink-0 items-center gap-2 border-b border-slate-200 px-4 py-3">
         <Cable className="h-4 w-4 text-accent-600" aria-hidden="true" />
         <div className="min-w-0 flex-1">
@@ -178,7 +179,7 @@ export default function WirePropertiesPanel({ wire, pressureSide, cableSize, par
         </section>
         <section className="border-b border-slate-100 py-3">
           <div className="mb-2 flex items-center gap-2">
-            <Spline className="h-4 w-4 text-emerald-600" aria-hidden="true" />
+            <Spline className="h-4 w-4 text-accent-600" aria-hidden="true" />
             <span className="text-[13px] font-semibold text-slate-700">走线路径</span>
           </div>
           <div className="grid grid-cols-3 gap-1 rounded-md bg-slate-100 p-1" role="radiogroup" aria-label="路径模式">
@@ -186,7 +187,7 @@ export default function WirePropertiesPanel({ wire, pressureSide, cableSize, par
               <button key={mode.value} type="button" role="radio" aria-checked={(wire.pathMode ?? 'orthogonal') === mode.value}
                 title={mode.hint}
                 onClick={() => onChange({ pathMode: mode.value })}
-                className={`h-7 rounded text-xs font-medium ${(wire.pathMode ?? 'orthogonal') === mode.value ? 'bg-white text-emerald-700 shadow-sm' : 'text-slate-500 hover:text-slate-800'}`}>
+                className={`h-7 rounded text-xs font-medium ${(wire.pathMode ?? 'orthogonal') === mode.value ? 'bg-white text-accent-700 shadow-sm' : 'text-slate-500 hover:text-slate-800'}`}>
                 {mode.label}
               </button>
             ))}
@@ -194,7 +195,7 @@ export default function WirePropertiesPanel({ wire, pressureSide, cableSize, par
           {wire.pathMode !== 'smooth' && (
             <label className="mt-2 flex items-center gap-2 text-xs text-slate-600">
               <span className="w-16 shrink-0">拐角圆弧</span>
-              <input aria-label="圆角半径" type="range" min={0} max={60} step={1} value={Math.min(60, wire.cornerRadius ?? 8)} className="min-w-0 flex-1 accent-emerald-600"
+              <input aria-label="圆角半径" type="range" min={0} max={60} step={1} value={Math.min(60, wire.cornerRadius ?? 8)} className="min-w-0 flex-1 accent-accent-600"
                 onChange={(e) => onChange({ cornerRadius: Number(e.target.value) })} />
               <span className="w-12 text-right tabular-nums">{wire.cornerRadius ?? 8} mm</span>
             </label>
@@ -254,13 +255,13 @@ export default function WirePropertiesPanel({ wire, pressureSide, cableSize, par
         </>}
         {pneumatic ? <section className="border-b border-slate-100 py-3">
           <div className="mb-2 flex items-center gap-2">
-            <Ruler className="h-4 w-4 text-emerald-600" aria-hidden="true" />
+            <Ruler className="h-4 w-4 text-accent-600" aria-hidden="true" />
             <span className="text-[13px] font-semibold text-slate-700">气管规格</span>
           </div>
           <div className="mb-2 grid grid-cols-3 gap-1">
             {TUBE_SIZES.map((size) => (
               <button key={size.od} type="button" onClick={() => onChange({ tubeOdMm: size.od })}
-                className={`h-8 rounded border text-xs ${(wire.tubeOdMm ?? 6.35) === size.od ? 'border-emerald-500 bg-emerald-50 text-emerald-700' : 'border-slate-200 text-slate-600 hover:bg-slate-50'}`}>
+                className={`h-8 rounded border text-xs ${(wire.tubeOdMm ?? 6.35) === size.od ? 'border-accent-500 bg-accent-50 text-accent-700' : 'border-slate-200 text-slate-600 hover:bg-slate-50'}`}>
                 {size.label}
               </button>
             ))}
@@ -279,13 +280,13 @@ export default function WirePropertiesPanel({ wire, pressureSide, cableSize, par
         </section> : <>
         <section className="border-b border-slate-100 py-3">
           <div className="mb-2 flex items-center gap-2">
-            <Ruler className="h-4 w-4 text-amber-600" aria-hidden="true" />
+            <Ruler className="h-4 w-4 text-accent-600" aria-hidden="true" />
             <span className="text-[13px] font-semibold text-slate-700">线规规则</span>
           </div>
           <div className="rounded-md border border-slate-200 bg-slate-50 p-2.5">
             <div className="flex items-start gap-2">
               {compliant ? (
-                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" aria-hidden="true" />
+                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-accent-600" aria-hidden="true" />
               ) : (
                 <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-red-500" aria-hidden="true" />
               )}
@@ -403,6 +404,6 @@ export default function WirePropertiesPanel({ wire, pressureSide, cableSize, par
         </section>
         </>}
       </div>
-    </aside>
+    </Inspector>
   );
 }

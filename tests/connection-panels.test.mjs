@@ -13,22 +13,15 @@ const partDefs = new Map([[def.id, def]]);
 const wires = def.ports.map((port, index) => ({ id: `wire-${index}`, a: { uid: 'one', portId: port.id }, b: { uid: 'two', portId: port.id }, color: index ? '#1f2937' : '#dc2626' }));
 const noop = () => {};
 
-test('connection panels preserve paired cable and library behavior', async () => {
+test('property and library panels preserve paired interfaces', async () => {
   const server = await createServer({ configFile: false, server: { middlewareMode: true, hmr: false, ws: false }, appType: 'custom' });
   try {
-    const { default: ConnectionList } = await server.ssrLoadModule('/src/components/ConnectionList.tsx');
     const { default: PropertiesPanel } = await server.ssrLoadModule('/src/components/PropertiesPanel.tsx');
     const { default: LibraryPanel } = await server.ssrLoadModule('/src/components/LibraryPanel.tsx');
-    const connections = renderToStaticMarkup(createElement(ConnectionList, { wires, parts, partDefs, onSelectWire: noop }));
-    assert.equal((connections.match(/>选择连接<\/span>/g) ?? []).length, 1, 'paired cores appear as one selectable cable');
-    assert.match(connections, /#1/);
-    assert.match(connections, /#2/);
-    assert.match(connections, /POWER \(\+\/-\)/);
-
     const properties = renderToStaticMarkup(createElement(PropertiesPanel, { part: parts[0], def, parts, partDefs, wires,
-      pendingFrom: wires[0].a, onPartChange: noop, onFuseChange: noop, onClose: noop, onPortClick: noop, onSelectWire: noop }));
+      pendingFrom: wires[0].a, onPartChange: noop, onFuseChange: noop, onClose: noop, onPortClick: noop }));
     assert.equal((properties.match(/aria-label="取消起点/g) ?? []).length, 1, 'one clickable interface represents paired pins');
-    assert.match(properties, /当前器件连接/);
+    assert.match(properties, /title="Test board · POWER \(\+\/-\)"/, 'the interface names the far end of its cable');
     assert.match(properties, /外形尺寸（mm）/);
     assert.match(properties, /器件命名与编号/);
 

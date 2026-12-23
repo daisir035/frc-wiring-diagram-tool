@@ -38,6 +38,7 @@ import {
   PORT_TYPE_COLOR,
 } from '../lib/wiring';
 import { PRESSURE_SIDES, pneumaticPressureSides } from '../lib/pneumaticZones';
+import { IS_MAC } from '../lib/platform';
 import PartArtwork from './PartArtwork';
 import AnnotationLayer from './AnnotationLayer';
 import { awgStrokeWidth } from '../lib/wireStyle';
@@ -80,6 +81,8 @@ interface Props {
   onInlineConnectorChange: (wireId: string, connectorId: string, position: number, kind?: InlineConnectorKind) => void;
   onInlineConnectorRemove: (wireId: string, connectorId: string) => void;
   onInlinePlacementComplete: () => void;
+  /** Explain why an action did nothing. */
+  onNotice: (text: string) => void;
   onAddWireGuide: (id: string, point: { x: number; y: number }, trunk?: boolean) => { wireId: string; waypointId: string } | null;
   onWireWaypointChange: (id: string, waypointId: string, point?: { x: number; y: number }) => void;
   /** Replace an orthogonal wire's corners (segment drag). */
@@ -220,8 +223,8 @@ function PortMarker({ x, y, fill, color, state }: { x: number; y: number; fill: 
   );
 }
 
-/** Shift, Ctrl or Cmd add to the selection instead of replacing it. */
-const additiveKey = (event: { shiftKey: boolean; ctrlKey: boolean; metaKey: boolean }) => event.shiftKey || event.ctrlKey || event.metaKey;
+/** Shift, Ctrl or Cmd add to the selection instead of replacing it. On a Mac, Ctrl+click is a right click. */
+const additiveKey = (event: { shiftKey: boolean; ctrlKey: boolean; metaKey: boolean }) => event.shiftKey || event.metaKey || (!IS_MAC && event.ctrlKey);
 
 /** True for near-white wire colours that need a dark outline on a light canvas. */
 const isLightWire = (color: string) => {
@@ -309,6 +312,7 @@ export default function WiringCanvas(props: Props) {
     onInlineConnectorChange,
     onInlineConnectorRemove,
     onInlinePlacementComplete,
+    onNotice,
     onWireWaypointChange,
     onAddWireGuide,
     onWireCorners,
@@ -512,26 +516,21 @@ export default function WiringCanvas(props: Props) {
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
-    // Mouse wheel and trackpad pinch (ctrlKey) zoom about the pointer; two-finger trackpad
-    // scrolls and Shift+wheel pan. Trackpads report small pixel deltas, often with deltaX.
+    // Scrolling always pans; pinch (reported as ctrlKey) and Ctrl/Cmd+scroll always zoom about the pointer.
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
       const rect = el.getBoundingClientRect();
       const lineScale = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? rect.height : 1;
       const dx = e.deltaX * lineScale;
       const dy = e.deltaY * lineScale;
-      const trackpadPan = !e.ctrlKey && e.deltaMode === 0 && (Math.abs(dx) > 0.5 || (Math.abs(dy) < 40 && !Number.isInteger(dy)));
-      if (e.shiftKey && !e.ctrlKey) {
-        onViewChange({ ...view, x: view.x - (dx || dy) });
-        return;
-      }
-      if (trackpadPan) {
-        onViewChange({ ...view, x: view.x - dx, y: view.y - dy });
+      if (!e.ctrlKey && !e.metaKey) {
+        const sideways = e.shiftKey && !dx;
+        onViewChange({ ...view, x: view.x - (sideways ? dy : dx), y: view.y - (sideways ? 0 : dy) });
         return;
       }
       const sx = e.clientX - rect.left;
       const sy = e.clientY - rect.top;
-      const k = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, view.k * Math.exp(-dy * (e.ctrlKey ? 0.01 : 0.0015))));
+      const k = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, view.k * Math.exp(-dy * (Math.abs(dy) < 40 ? 0.01 : 0.0018))));
       const wx = (sx - view.x) / view.k;
       const wy = (sy - view.y) / view.k;
       onViewChange({ k, x: sx - wx * k, y: sy - wy * k });
@@ -603,7 +602,7 @@ export default function WiringCanvas(props: Props) {
     if (!wire || !route) return;
     const position = inlineConnectorPosition(wire, route, point, getPort, inlineClearance);
     if (position === null) {
-      window.alert(`当前线缆没有足够长的直线段放置${INLINE_CONNECTOR_STYLES[inlineKind].label}。`);
+      onNotice(`当前线缆没有足够长的直线段放置${INLINE_CONNECTOR_STYLES[inlineKind].label}。`);
       onInlinePlacementComplete();
       return;
     }
@@ -999,10 +998,13 @@ export default function WiringCanvas(props: Props) {
         fontFamily={DRAWING_FONT}
         tabIndex={0}
         aria-label="接线图画布"
+        aria-description="方向键依次选择器件，Tab 进入其端口与导线，Esc 取消选择"
         onDoubleClickCapture={(event) => {
           if (tool === 'pan') { event.preventDefault(); event.stopPropagation(); }
         }}
         onPointerDownCapture={(event) => {
+          // Ctrl+click on a Mac opens the context menu; it must not also start a wire or a marquee.
+          if (IS_MAC && event.ctrlKey && event.button === 0) { event.stopPropagation(); return; }
           if ((event.pointerType === 'touch') !== coarse) setCoarse(event.pointerType === 'touch');
           if (event.pointerType === 'touch') {
             pointersRef.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
@@ -1082,7 +1084,6 @@ export default function WiringCanvas(props: Props) {
                     <>
                       <path d={visual.path} fill="none" stroke="#475569" strokeWidth={jacketWidth + 2} strokeLinecap="round" strokeLinejoin="round" opacity={0.78} />
                       <path d={visual.path} fill="none" stroke="#cbd5e1" strokeWidth={Math.max(5, jacketWidth - 2)} strokeLinecap="round" strokeLinejoin="round" opacity={0.94} />
-                      <path d={visual.path} fill="none" stroke="#f8fafc" strokeWidth={1.2} strokeLinecap="round" strokeLinejoin="round" opacity={0.75} />
                     </>
                   )}
                 </g>
@@ -1193,7 +1194,7 @@ export default function WiringCanvas(props: Props) {
                   strokeLinejoin="round"
                   style={{ pointerEvents: 'stroke', cursor: pendingInlineWireId === wire.id ? 'crosshair' : 'pointer' }}
                   role="button"
-                  tabIndex={tool === 'select' ? 0 : -1}
+                  tabIndex={tool === 'select' && (sel || selectedParts.has(wire.a.uid) || selectedParts.has(wire.b.uid)) ? 0 : -1}
                   aria-label={`选择导线：${portA?.label ?? wire.a.portId} 连接 ${portB?.label ?? wire.b.portId}`}
                   onKeyDown={(event) => {
                     if (event.key === 'Enter' || event.key === ' ') {
@@ -1369,7 +1370,7 @@ export default function WiringCanvas(props: Props) {
             const pdhLabel = pdhChannels.length > 0 ? `PDH CH ${pdhChannels.join(' / ')}` : '';
             const pdhLabelWidth = Math.max(64, pdhLabel.length * 6 + 16);
             return (
-              <g key={part.uid} transform={`translate(${part.x} ${part.y})`}
+              <g key={part.uid} data-part-uid={part.uid} transform={`translate(${part.x} ${part.y})`}
                 onPointerEnter={() => setHoveredPart(part.uid)}
                 onPointerLeave={() => setHoveredPart((current) => current === part.uid ? null : current)}>
                 <g transform={`rotate(${part.rot} ${w / 2} ${h / 2})`}>
@@ -1398,7 +1399,7 @@ export default function WiringCanvas(props: Props) {
                       fuses={part.fuses}
                       canActivateFuse={() => !spaceRef.current && !keyboardShortcutsDisabled}
                       onFuseClick={
-                        def.fuseChannels
+                        def.fuseChannels && sel
                           ? (channel) => onFuseClick(part.uid, channel)
                           : undefined
                       }
@@ -1436,12 +1437,12 @@ export default function WiringCanvas(props: Props) {
                       <g key={port.id}
                         data-cable-port-id={port.id}
                         role="button"
-                        tabIndex={tool === 'select' ? 0 : -1}
+                        tabIndex={tool === 'select' && (sel || compatiblePorts.has(`${part.uid}:${port.id}`)) ? 0 : -1}
                         opacity={pendingFrom && part.uid !== pendingFrom.uid && !compatiblePorts.has(`${part.uid}:${port.id}`) ? 0.25 : 1}
-                        onFocus={() => setHoveredPort({ uid: part.uid, portId: port.id })}
+                        onFocus={() => { if (!coarse) setHoveredPort({ uid: part.uid, portId: port.id }); }}
                         onBlur={() => setHoveredPort((current) => current?.uid === part.uid && current.portId === port.id ? null : current)}
                         onPointerMove={(event) => {
-                          if (tool === 'pan' || spaceRef.current || dragRef.current.kind !== 'none') return;
+                          if (event.pointerType === 'touch' || tool === 'pan' || spaceRef.current || dragRef.current.kind !== 'none') return;
                           const nearest = nearestCablePortAtPoint(part, def, toWorld(event.clientX, event.clientY), port.id);
                           if (nearest) setHoveredPort({ uid: part.uid, portId: nearest.id });
                         }}
@@ -1478,7 +1479,7 @@ export default function WiringCanvas(props: Props) {
                           cx={port.x * w} cy={port.y * h}
                           r={Math.max(5, 10 * hit / view.k)}
                           fill="transparent"
-                          style={{ cursor: 'crosshair', pointerEvents: 'all' }}
+                          style={{ cursor: 'crosshair', pointerEvents: coarse && !sel && !pendingFrom ? 'none' : 'all' }}
                         ><title>{`${displayLabel} · ${port.label}`}</title></circle>
                       </g>
                     );

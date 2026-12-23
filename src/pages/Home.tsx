@@ -9,11 +9,12 @@ import CustomBoardModal from '../components/CustomBoardModal';
 import PropertiesPanel from '../components/PropertiesPanel';
 import WirePropertiesPanel from '../components/WirePropertiesPanel';
 import WireBundlePanel from '../components/WireBundlePanel';
-import ToolMenu from '../components/ToolMenu';
+import { IS_MAC, keyLabel } from '../lib/platform';
+import PartArtwork from '../components/PartArtwork';
+import ToolMenu, { ContextMenu } from '../components/ToolMenu';
+import type { ToolMenuItem } from '../components/ToolMenu';
 import { embeddedDrawingFontCss } from '../lib/drawingFont';
 import Sidebar from '../components/Sidebar';
-import ConnectionList from '../components/ConnectionList';
-import type { SidebarTab } from '../components/Sidebar';
 import SelectionToolbar from '../components/SelectionToolbar';
 import type { SelectionAction } from '../components/SelectionToolbar';
 import BackgroundPanel from '../components/BackgroundPanel';
@@ -39,6 +40,8 @@ import type {
 import { pneumaticPressureSides } from '../lib/pneumaticZones';
 import {
   BUILTIN_PARTS,
+  FUSE_COLOR,
+  breakerBypass,
   allowedFuseRatings,
   WIRE_COLORS,
   cablePort,
@@ -279,7 +282,13 @@ function Workspace({ initial, backend, message, recovery }: WorkspaceSession) {
   const [showShortcuts, setShowShortcuts] = useState(false);
   const [tool, setTool] = useState<'select' | 'pan'>('select');
   const [showGrid, setShowGrid] = useState(true);
-  const [showPartLabels, setShowPartLabels] = useState(false);
+  const [showPartLabels, setShowPartLabels] = useState(() => {
+    try { return localStorage.getItem('wiresheet.partLabels') !== '0'; } catch { return true; }
+  });
+  const togglePartLabels = () => setShowPartLabels((current) => {
+    try { localStorage.setItem('wiresheet.partLabels', current ? '0' : '1'); } catch { /* per-viewer convenience only */ }
+    return !current;
+  });
   const [backgroundPanelOpen, setBackgroundPanelOpen] = useState(false);
   const [backgroundEditing, setBackgroundEditing] = useState(false);
   const [posterMode, setPosterMode] = useState(() => {
@@ -291,8 +300,13 @@ function Workspace({ initial, backend, message, recovery }: WorkspaceSession) {
   });
   const [pendingInlineWireId, setPendingInlineWireId] = useState<string | null>(null);
   const [inlineKind, setInlineKind] = useState<InlineConnectorKind>('terminal2x2');
+  /** Part attached to the pointer, waiting for a click on the canvas. */
+  const [placing, setPlacing] = useState<string | null>(null);
+  const [ghost, setGhost] = useState<{ x: number; y: number } | null>(null);
+  /** Last press inside the canvas, in page pixels. */
+  const pointerRef = useRef({ x: 0, y: 0 });
+  const [menu, setMenu] = useState<{ x: number; y: number } & ({ kind: 'canvas' } | { kind: 'fuse'; uid: string; channel: number }) | null>(null);
   const [clipboard, setClipboard] = useState<WorkspaceClipboard | null>(null);
-  const [wireColor, setWireColor] = useState('#2563eb');
   const [showCustom, setShowCustom] = useState(false);
   const [showBomSettings, setShowBomSettings] = useState(false);
   const [bomOptions, setBomOptions] = useState<BomOptions>(() => {
@@ -317,15 +331,16 @@ function Workspace({ initial, backend, message, recovery }: WorkspaceSession) {
   const canvasAreaRef = useRef<HTMLDivElement | null>(null);
   /** Opened files and examples carry the view of whoever saved them; refit to this screen instead. */
   const fitAfterOpenRef = useRef(false);
-  const [sidebarTab, setSidebarTab] = useState<SidebarTab>('library');
   const backgroundInputRef = useRef<HTMLInputElement | null>(null);
-  const addCountRef = useRef(0);
   const pasteCountRef = useRef(0);
+  const walkRef = useRef(-1);
   const cancelProjectRenameRef = useRef(false);
   const cancelEngineeringProjectRenameRef = useRef(false);
   const sourceInputRef = useRef<HTMLInputElement | null>(null);
 
   const cables = useMemo(() => pairedWireGroups(wires, parts, partDefs), [wires, parts, partDefs]);
+
+  const selCount = selectedParts.size + new Set([...selectedWires].map((id) => cables.get(id)?.[0].id ?? id)).size;
 
   const selectedPart = useMemo(() => {
     if (selectedParts.size !== 1) return null;
@@ -362,6 +377,8 @@ function Workspace({ initial, backend, message, recovery }: WorkspaceSession) {
   /* ---------- 工程与页面 ---------- */
 
   const resetInteraction = () => {
+    setPlacing(null);
+    setMenu(null);
     setBackgroundEditing(false);
     setBackgroundPanelOpen(false);
     setSelectedParts(new Set());
@@ -396,7 +413,6 @@ function Workspace({ initial, backend, message, recovery }: WorkspaceSession) {
     if (projectId === activeEngineeringProjectId) return;
     setActiveEngineeringProjectId(projectId);
     resetInteraction();
-    addCountRef.current = 0;
     pasteCountRef.current = 0;
   };
 
@@ -431,20 +447,19 @@ function Workspace({ initial, backend, message, recovery }: WorkspaceSession) {
 
   const closeActiveEngineeringProject = () => {
     if (engineeringProjects.length <= 1) return;
-    if (!window.confirm(`关闭工程“${activeEngineeringProject.name}”？未导出的更改将只从当前浏览器工作区移除。`)) return;
     const activeIndex = engineeringProjects.findIndex((project) => project.id === activeEngineeringProjectId);
     const remaining = engineeringProjects.filter((project) => project.id !== activeEngineeringProjectId);
     const nextProject = remaining[Math.min(activeIndex, remaining.length - 1)];
     setEngineeringProjects(remaining);
     setActiveEngineeringProjectId(nextProject.id);
     resetInteraction();
+    setNotice(`已关闭“${activeEngineeringProject.name}”，${keyLabel('Ctrl+Z')} 可撤销`, 'info');
   };
 
   const switchProject = (projectId: string) => {
     if (projectId === activeProjectId) return;
     setActiveProjectId(projectId);
     resetInteraction();
-    addCountRef.current = 0;
     pasteCountRef.current = 0;
   };
 
@@ -494,13 +509,13 @@ function Workspace({ initial, backend, message, recovery }: WorkspaceSession) {
 
   const deleteActiveProject = () => {
     if (projects.length <= 1) return;
-    if (!window.confirm(`删除页面“${activeProject.name}”？此操作不会影响工程中的其他页面。`)) return;
     const activeIndex = projects.findIndex((project) => project.id === activeProjectId);
     const remaining = projects.filter((project) => project.id !== activeProjectId);
     const nextProject = remaining[Math.min(activeIndex, remaining.length - 1)];
     setProjects(remaining);
     setActiveProjectId(nextProject.id);
     resetInteraction();
+    setNotice(`已删除“${activeProject.name}”，${keyLabel('Ctrl+Z')} 可撤销`, 'info');
   };
 
   const exportBOM = async () => {
@@ -519,7 +534,7 @@ function Workspace({ initial, backend, message, recovery }: WorkspaceSession) {
       setTimeout(() => URL.revokeObjectURL(url), 1000);
     } catch (error) {
       console.error('BOM export failed', error);
-      window.alert('BOM 导出失败，请重试。');
+      setNotice('BOM 导出失败，请重试。');
     } finally {
       setBomExportBusy(false);
     }
@@ -542,9 +557,9 @@ function Workspace({ initial, backend, message, recovery }: WorkspaceSession) {
     setTimeout(() => URL.revokeObjectURL(url), 0);
   };
 
-  const openSourceFile = async (file: File) => {
+  const openSourceFile = async (file: File, quiet = false) => {
     if (file.size > SOURCE_FILE_MAX_BYTES) {
-      window.alert('工程文件请小于 50 MB');
+      setNotice('工程文件请小于 50 MB');
       return;
     }
     try {
@@ -579,12 +594,11 @@ function Workspace({ initial, backend, message, recovery }: WorkspaceSession) {
           activeEngineeringProjectId: imported[0].id };
       });
       resetInteraction();
-      addCountRef.current = 0;
       pasteCountRef.current = 0;
-      setNotice('工程已导入', 'info');
+      if (!quiet) setNotice('工程已导入', 'info');
       fitAfterOpenRef.current = true;
     } catch (error) {
-      window.alert(`无法导入：${error instanceof Error ? error.message : '工程文件损坏'}。当前工程未被修改。`);
+      setNotice(`无法导入：${error instanceof Error ? error.message : '工程文件损坏'}。当前工程未被修改。`);
     }
   };
 
@@ -663,6 +677,15 @@ function Workspace({ initial, backend, message, recovery }: WorkspaceSession) {
 
   /* ---------- 元件操作 ---------- */
 
+  const startPlacing = (partId: string) => {
+    setBackgroundEditing(false);
+    setTool('select');
+    setPendingFrom(null);
+    setPendingInlineWireId(null);
+    setGhost(null);
+    setPlacing((current) => current === partId ? null : partId);
+  };
+
   const addPart = (partId: string, position?: { x: number; y: number }) => {
     setBackgroundEditing(false);
     setTool('select');
@@ -671,15 +694,25 @@ function Workspace({ initial, backend, message, recovery }: WorkspaceSession) {
     if (!def || !svgRef.current) return;
     const rect = svgRef.current.getBoundingClientRect();
     const { w, h } = partSize(def);
-    const n = addCountRef.current++;
     const cx = (rect.width / 2 - view.x) / view.k;
     const cy = (rect.height / 2 - view.y) / view.k;
-    const offset = (n % 8) * 24;
+    // Clicked parts land on the nearest free spot instead of piling up.
+    let free = { x: cx - w / 2, y: cy - h / 2 };
+    const taken = () => parts.some((other) => {
+      const otherDef = partDefs.get(other.partId);
+      if (!otherDef) return false;
+      const size = partSize(otherDef, other);
+      return free.x < other.x + size.w + 40 && free.x + w + 40 > other.x && free.y < other.y + size.h + 40 && free.y + h + 40 > other.y;
+    });
+    for (let i = 1; !position && taken() && i < 600; i++) {
+      const r = 18 * i ** 0.62;
+      free = { x: cx - w / 2 + Math.cos(i * 0.7) * r * 1.5, y: cy - h / 2 + Math.sin(i * 0.7) * r };
+    }
     const p: PlacedPart = {
       uid: uid(),
       partId,
-      x: position ? position.x - w / 2 : cx - w / 2 + offset - 36,
-      y: position ? position.y - h / 2 : cy - h / 2 + offset - 36,
+      x: position ? position.x - w / 2 : free.x,
+      y: position ? position.y - h / 2 : free.y,
       rot: 0,
     };
     setParts((ps) => [...ps, p]);
@@ -731,7 +764,7 @@ function Workspace({ initial, backend, message, recovery }: WorkspaceSession) {
   const clearAll = () => {
     if (parts.length === 0 && wires.length === 0 && !backgroundImage && annotations.length === 0) return;
     updateActiveProject((project) => ({ ...project, parts: [], wires: [], annotations: [], backgroundImage: undefined }));
-    setNotice('已清空当前页面，Ctrl+Z 可撤销', 'info');
+    setNotice(`已清空当前页面，${keyLabel('Ctrl+Z')} 可撤销`, 'info');
     setSelectedAnnotationId(null);
     setSelectedParts(new Set());
     setSelectedWires(new Set());
@@ -740,11 +773,11 @@ function Workspace({ initial, backend, message, recovery }: WorkspaceSession) {
 
   const importBackgroundImage = (file: File) => {
     if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) {
-      window.alert('请选择 PNG、JPG 或 WEBP 图片');
+      setNotice('请选择 PNG、JPG 或 WEBP 图片');
       return;
     }
     if (file.size > 15 * 1024 * 1024) {
-      window.alert('底盘图片请小于 15 MB');
+      setNotice('底盘图片请小于 15 MB');
       return;
     }
     const reader = new FileReader();
@@ -796,7 +829,7 @@ function Workspace({ initial, backend, message, recovery }: WorkspaceSession) {
           });
         }
       };
-      image.onerror = () => window.alert('无法读取这张图片，请换一张重试');
+      image.onerror = () => setNotice('无法读取这张图片，请换一张重试');
       image.src = source;
     };
     reader.onerror = () => setNotice('图片读取失败，请重新选择文件。');
@@ -857,7 +890,7 @@ function Workspace({ initial, backend, message, recovery }: WorkspaceSession) {
     const sharedTerminals = waypointShape(sharedWaypoints);
     if (affectedWires.some((wire) => wire.waypoints?.some((point) => point.kind !== 'guide')
       && waypointShape(wire.waypoints) !== sharedTerminals)) {
-      window.alert('所选导线有不同的中间端子路径，请先统一端子路径再合并线束。现有端子已保留。');
+      setNotice('所选导线有不同的中间端子路径，请先统一端子路径再合并线束。现有端子已保留。');
       return;
     }
 
@@ -991,16 +1024,12 @@ function Workspace({ initial, backend, message, recovery }: WorkspaceSession) {
     if (issue) { setNotice(issue); return; }
     if (wireGaugeRule({a:pendingFrom,b:end},parts,partDefs).id === 'pneumatic' && wires.some(w => [w.a,w.b].some(p => (p.uid === end.uid && p.portId === end.portId) || (p.uid === pendingFrom.uid && p.portId === pendingFrom.portId)))) { setNotice('气口已连接，请添加三通或分气块进行分支。'); return; }
     setNotice('');
-    setWires((current) => connectWireEnds(current, pendingFrom, end, parts, partDefs, wireColor));
+    setWires((current) => connectWireEnds(current, pendingFrom, end, parts, partDefs, WIRE_COLORS[0].c));
     setPendingFrom(null);
   };
 
-  const onPickColor = (c: string) => {
-    setWireColor(c);
-    if (selectedWires.size > 0) {
-      setWires((ws) => ws.map((w) => (selectedWires.has(w.id) && (!cables.has(w.id) || cables.get(w.id)![0].id === w.id) ? { ...w, color: c } : w)));
-    }
-  };
+  const recolorSelected = (color: string) => setWires((current) => current.map((wire) =>
+    selectedWires.has(wire.id) && (!cables.has(wire.id) || cables.get(wire.id)![0].id === wire.id) ? { ...wire, color } : wire));
 
   const setPartFuse = (uid2: string, channel: number, rating?: FuseRating) => {
     setParts((current) => current.map((part) => {
@@ -1014,17 +1043,16 @@ function Workspace({ initial, backend, message, recovery }: WorkspaceSession) {
     }));
   };
 
-  const cyclePartFuse = (uid2: string, channel: number) => {
+  const fuseItems = (uid2: string, channel: number): ToolMenuItem[] => {
     const part = parts.find((item) => item.uid === uid2);
     const def = part && partDefs.get(part.partId);
-    if (!part || !def?.fuseChannels || !Number.isInteger(channel) || channel < 0 || channel >= def.fuseChannels) return;
+    if (!part || !def) return [];
     const current = part.fuses?.[channel];
-    const ratings = allowedFuseRatings(def, channel);
-    const index = current ? ratings.indexOf(current) : -1;
-    const next = index >= ratings.length - 1 ? undefined : ratings[index + 1];
-    setPartFuse(uid2, channel, next);
-    setSelectedParts(new Set([uid2]));
-    setSelectedWires(new Set());
+    return [
+      ...allowedFuseRatings(def, channel).map((rating) => ({ label: `${rating} A`, swatch: FUSE_COLOR[rating], hint: current === rating ? '当前' : undefined,
+        onSelect: () => setPartFuse(uid2, channel, rating) })),
+      { label: '空槽', divider: true, hint: current === undefined ? '当前' : undefined, onSelect: () => setPartFuse(uid2, channel) },
+    ];
   };
 
   /* ---------- 示例 ---------- */
@@ -1034,7 +1062,7 @@ function Workspace({ initial, backend, message, recovery }: WorkspaceSession) {
     try {
       const response = await fetch(`${import.meta.env.BASE_URL}examples/${file}`);
       if (!response.ok) throw new Error('示例下载失败');
-      await openSourceFile(new File([await response.text()], `${name}.frcwire`));
+      await openSourceFile(new File([await response.text()], `${name}.frcwire`), true);
     } catch (error) {
       setNotice(error instanceof Error ? error.message : '示例加载失败');
     }
@@ -1139,19 +1167,39 @@ function Workspace({ initial, backend, message, recovery }: WorkspaceSession) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeEngineeringProjectId, activeProjectId]);
 
-  // When the inspector opens or the window resizes, keep the drawing's centre where it was
-  // instead of letting the inspector cover the right-hand side of the drawing.
+  // A selection hidden by the inspector is revealed by the smallest pan, and only once the pointer is up.
+  useEffect(() => {
+    if (selectedParts.size === 0) return;
+    let frame = 0;
+    const reveal = () => {
+      frame = window.requestAnimationFrame(() => {
+        const area = canvasAreaRef.current?.getBoundingClientRect();
+        const box = canvasAreaRef.current?.querySelector('[data-selection-outline]')?.getBoundingClientRect();
+        if (!area || !box) return;
+        const panel = document.querySelector('[data-inspector]')?.getBoundingClientRect();
+        const covered = panel && panel.top > area.top + 8 && box.right > panel.left && box.left < panel.right ? box.bottom + 16 - panel.top : 0;
+        if (covered > 0) setView((current) => ({ ...current, y: current.y - Math.min(covered, Math.max(0, box.top - area.top - 64)) }));
+        const over = box.right + 24 - area.right;
+        if (over > 0) setView((current) => ({ ...current, x: current.x - Math.min(over, Math.max(0, box.left - area.left - 24)) }));
+      });
+    };
+    window.addEventListener('pointerup', reveal, { once: true });
+    return () => { window.removeEventListener('pointerup', reveal); window.cancelAnimationFrame(frame); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedParts]);
+
+  // The drawing stays where it is on screen while panels open, close or resize the canvas.
   useEffect(() => {
     const element = canvasAreaRef.current;
     if (!element || typeof ResizeObserver === 'undefined') return;
     let last = element.getBoundingClientRect();
     const observer = new ResizeObserver(() => {
       const next = element.getBoundingClientRect();
-      const dw = next.width - last.width;
-      const dh = next.height - last.height;
+      const dx = last.left - next.left;
+      const dy = last.top - next.top;
       last = next;
-      if (Math.abs(dw) < 1 && Math.abs(dh) < 1) return;
-      setView((current) => ({ ...current, x: current.x + dw / 2, y: current.y + dh / 2 }));
+      if (Math.abs(dx) < 1 && Math.abs(dy) < 1) return;
+      setView((current) => ({ ...current, x: current.x + dx, y: current.y + dy }));
     });
     observer.observe(element);
     return () => observer.disconnect();
@@ -1163,7 +1211,7 @@ function Workspace({ initial, backend, message, recovery }: WorkspaceSession) {
   const exportPNG = async () => {
     const svg = svgRef.current;
     if (!svg || (parts.length === 0 && !backgroundImage && annotations.length === 0)) {
-      window.alert('画布上还没有底盘图或器件');
+      setNotice('画布上还没有底盘图或器件');
       return;
     }
     // 计算内容包围盒（世界坐标）
@@ -1267,12 +1315,12 @@ function Workspace({ initial, backend, message, recovery }: WorkspaceSession) {
       URL.revokeObjectURL(url);
       const a = document.createElement('a');
       a.href = canvas.toDataURL('image/png');
-      a.download = 'frc-接线图.png';
+      a.download = sourceFilename(`${activeEngineeringProject.name} - ${activeProject.name}`).replace(/\.frcwire$/, '.png');
       a.click();
     };
     img.onerror = () => {
       URL.revokeObjectURL(url);
-      window.alert('导出失败，请重试');
+      setNotice('导出失败，请重试');
     };
     img.src = url;
   };
@@ -1283,8 +1331,10 @@ function Workspace({ initial, backend, message, recovery }: WorkspaceSession) {
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented || history.interacting) return;
       const target = e.target as HTMLElement;
-      if (showCustom || showBomSettings || !(target instanceof Element) || target.closest('input, select, textarea, [contenteditable]:not([contenteditable="false"]), [role="dialog"], [role="menu"]')) return;
+      if (showCustom || showBomSettings || !(target instanceof Element) || target.closest('[role="dialog"], [role="menu"], textarea, [contenteditable]:not([contenteditable="false"]), input:not([type="range"], [type="checkbox"])')) return;
       const modifier = e.ctrlKey || e.metaKey;
+      // Drop-downs and sliders in the panels keep focus after use; deleting and undoing must still work from there.
+      if (target.closest('select, input') && e.key !== 'Delete' && e.key !== 'Backspace' && !modifier) return;
       if (modifier && e.key.toLowerCase() === 'z') {
         e.preventDefault();
         if (e.shiftKey) redo(); else undo();
@@ -1311,7 +1361,8 @@ function Workspace({ initial, backend, message, recovery }: WorkspaceSession) {
         if (selectedAnnotation) deleteAnnotation(selectedAnnotation.id);
         else deleteSelection();
       } else if (e.key === 'Escape') {
-        if (pendingInlineWireId) setPendingInlineWireId(null);
+        if (placing) setPlacing(null);
+        else if (pendingInlineWireId) setPendingInlineWireId(null);
         else if (pendingFrom) setPendingFrom(null);
         else {
           setSelectedParts(new Set());
@@ -1341,6 +1392,12 @@ function Workspace({ initial, backend, message, recovery }: WorkspaceSession) {
         if (selectedParts.size > 0) toggleLockSelected();
       } else if (!modifier && (e.key === 'p' || e.key === 'P')) {
         togglePosterMode();
+      } else if (!modifier && e.key.startsWith('Arrow') && e.target === svgRef.current && !selCount && !selectedAnnotation && parts.length > 0) {
+        // The canvas is one tab stop: arrows walk the parts, Tab then enters the selected part's ports and wires.
+        e.preventDefault();
+        const step = e.key === 'ArrowRight' || e.key === 'ArrowDown' ? 1 : -1;
+        walkRef.current = (walkRef.current + step + parts.length) % parts.length;
+        setSelectedParts(new Set([parts[walkRef.current].uid]));
       } else if (!modifier && e.key.startsWith('Arrow') && (selectedParts.size > 0 || selectedAnnotation)) {
         // Nudge by 1 mm, or 10 mm with Shift; one undo step per key press.
         e.preventDefault();
@@ -1365,7 +1422,6 @@ function Workspace({ initial, backend, message, recovery }: WorkspaceSession) {
     setBackgroundEditing(false);
     setSelectedWires(new Set(cables.get(id)?.map((wire) => wire.id) ?? [id]));
   };
-  const selCount = selectedParts.size + new Set([...selectedWires].map((id) => cables.get(id)?.[0].id ?? id)).size;
   // Only actions that apply to everything selected: rotate and lock are part-only.
   const partsOnly = selectedParts.size > 0 && selectedWires.size === 0;
   const selectionActions: SelectionAction[] = [
@@ -1374,8 +1430,44 @@ function Workspace({ initial, backend, message, recovery }: WorkspaceSession) {
       { key: 'lock', title: shouldLockSelected ? '锁定 (L)' : '解锁 (L)', icon: shouldLockSelected ? <Lock aria-hidden="true" /> : <Unlock aria-hidden="true" />, onSelect: toggleLockSelected },
     ] : []),
     ...(canRestoreSelectedWiring ? [{ key: 'reroute', title: '重新布线', icon: <Route aria-hidden="true" />, onSelect: restoreSelectedWiring }] : []),
-    { key: 'delete', title: '删除 (Delete)', icon: <Trash2 aria-hidden="true" />, danger: true, disabled: deletableSelectionCount === 0, onSelect: deleteSelection },
+    { key: 'delete', title: `删除 (${keyLabel('Delete')})`, icon: <Trash2 aria-hidden="true" />, danger: true, disabled: deletableSelectionCount === 0, onSelect: deleteSelection },
   ];
+
+  const openCanvasMenu = (event: { clientX: number; clientY: number }) => {
+    if (placing) { setPlacing(null); return; }
+    // The canvas captures the pointer, so look up what is under it instead of trusting event.target.
+    const target = document.elementFromPoint(event.clientX, event.clientY);
+    if (!target || !svgRef.current?.contains(target)) return;
+    const wireId = target.closest('[data-wire-id]')?.getAttribute('data-wire-id');
+    const partUid = target.closest('[data-part-uid]')?.getAttribute('data-part-uid');
+    setPendingFrom(null);
+    if (wireId && !selectedWires.has(wireId)) selectConnection(wireId);
+    else if (partUid && !selectedParts.has(partUid)) {
+      setSelectedParts(new Set([partUid]));
+      setSelectedWires(new Set());
+      setSelectedAnnotationId(null);
+    } else if (!wireId && !partUid) {
+      setSelectedParts(new Set());
+      setSelectedWires(new Set());
+    }
+    setMenu({ x: event.clientX, y: event.clientY, kind: 'canvas' });
+  };
+  const canvasItems: ToolMenuItem[] = selCount > 0 ? [
+    { label: '复制', hint: keyLabel('Ctrl+C'), onSelect: copySelection },
+    ...(partsOnly ? [
+      { label: '旋转 90°', hint: 'R', disabled: !canRotateSelected, onSelect: rotateSelected },
+      { label: shouldLockSelected ? '锁定' : '解锁', hint: 'L', onSelect: toggleLockSelected },
+    ] : []),
+    ...(canRestoreSelectedWiring ? [{ label: '重新布线', onSelect: restoreSelectedWiring }] : []),
+    { label: '删除', hint: keyLabel('Delete'), divider: true, danger: true, disabled: deletableSelectionCount === 0, onSelect: deleteSelection },
+  ] : [
+    { label: '粘贴', hint: keyLabel('Ctrl+V'), disabled: !clipboard, onSelect: pasteSelection },
+    { label: '全选', hint: keyLabel('Ctrl+A'), disabled: parts.length === 0, onSelect: selectAll },
+    { label: '适应视图', hint: 'F', disabled: parts.length === 0, onSelect: () => fitView() },
+  ];
+  const bypass = breakerBypass(wires, parts);
+  const placingDef = placing ? partDefs.get(placing) : undefined;
+  const placingSize = placingDef && partSize(placingDef);
 
   return (
     <div className="wiresheet relative flex h-dvh w-screen overflow-hidden bg-[#f4f4f5] md:gap-2 md:p-2">
@@ -1416,7 +1508,8 @@ function Workspace({ initial, backend, message, recovery }: WorkspaceSession) {
             { label: '关闭工程', disabled: engineeringProjects.length <= 1, onSelect: closeActiveEngineeringProject },
           ]}
           fileItems={[
-            { label: '导入工程', hint: 'Ctrl+O', onSelect: () => sourceInputRef.current?.click() },
+            { label: '导入工程', hint: keyLabel('Ctrl+O'), onSelect: () => sourceInputRef.current?.click() },
+            { label: '导出工程', hint: keyLabel('Ctrl+S'), onSelect: saveSourceFile },
             { label: backgroundImage ? '更换底盘图' : '导入底盘图', divider: true, onSelect: () => backgroundInputRef.current?.click() },
             { label: '移除底盘图', disabled: !backgroundImage, onSelect: () => { setBackgroundImage(undefined); setBackgroundPanelOpen(false); setBackgroundEditing(false); } },
             { label: '导入自定义器件', onSelect: () => setShowCustom(true) },
@@ -1426,26 +1519,46 @@ function Workspace({ initial, backend, message, recovery }: WorkspaceSession) {
             { label: '清空当前页面', divider: true, danger: true,
               disabled: parts.length === 0 && wires.length === 0 && !backgroundImage && annotations.length === 0, onSelect: clearAll },
           ]}
-          tab={sidebarTab}
-          onTabChange={setSidebarTab}
           onCollapse={() => setLibraryOpen(false)}
         >
-          {sidebarTab === 'library' ? <LibraryPanel
+          <LibraryPanel
             defs={[...BUILTIN_PARTS, ...customParts]}
             usedPartIds={new Set([...engineeringProjects.flatMap((project) => project.pages.flatMap((page) => page.parts.map((part) => part.partId))), ...(clipboard?.parts.map((part) => part.partId) ?? [])])}
-            onAdd={(partId) => {
-              addPart(partId);
+            onAdd={(partId, auto) => {
+              if (auto) addPart(partId); else startPlacing(partId);
               if (window.innerWidth < 768) setLibraryOpen(false);
             }}
             onDeleteCustom={deleteCustomPart}
-          /> : <div className="h-full overflow-y-auto px-1">
-            <ConnectionList wires={wires} parts={parts} partDefs={partDefs} onSelectWire={selectConnection} selectedWires={selectedWires} title="本页连接" />
-          </div>}
+          />
         </Sidebar>
       </div>}
 
       <main className="relative flex min-w-0 flex-1 flex-col overflow-hidden bg-white md:rounded-xl md:border md:border-black/5 md:shadow-sm">
-        <div ref={canvasAreaRef} className="relative min-h-0 flex-1" onDragOver={(event) => {
+        <div ref={canvasAreaRef} className={`relative min-h-0 flex-1 ${placing ? '[&_svg]:!cursor-none' : ''}`} onContextMenu={(event) => {
+            event.preventDefault();
+            // Browsers disagree on whether this fires on press or release; right clicks are handled on release below.
+            if (IS_MAC && event.ctrlKey) openCanvasMenu(event);
+          }}
+          onPointerUpCapture={(event) => {
+            // A right-button drag pans the canvas; only a click opens the menu.
+            if (event.button === 2 && Math.hypot(event.clientX - pointerRef.current.x, event.clientY - pointerRef.current.y) <= 4) openCanvasMenu(event);
+          }}
+          onPointerDownCapture={(event) => {
+            pointerRef.current = { x: event.clientX, y: event.clientY };
+            if (!placing || event.button !== 0 || !svgRef.current?.contains(event.target as Node)) return;
+            event.stopPropagation();
+            const rect = svgRef.current.getBoundingClientRect();
+            addPart(placing, { x: (event.clientX - rect.left - view.x) / view.k, y: (event.clientY - rect.top - view.y) / view.k });
+            // Shift keeps the part on the pointer to place several in a row.
+            if (!event.shiftKey) setPlacing(null);
+          }}
+          onPointerMove={(event) => {
+            if (!placing) return;
+            const rect = event.currentTarget.getBoundingClientRect();
+            setGhost({ x: event.clientX - rect.left, y: event.clientY - rect.top });
+          }}
+          onPointerLeave={() => setGhost(null)}
+          onDragOver={(event) => {
           if (event.dataTransfer.types.includes('application/x-wiresheet-part')) { event.preventDefault(); event.dataTransfer.dropEffect = 'copy'; }
         }} onDrop={(event) => {
           const partId = event.dataTransfer.getData('application/x-wiresheet-part');
@@ -1543,7 +1656,8 @@ function Workspace({ initial, backend, message, recovery }: WorkspaceSession) {
             onWireCorners={setWireCorners}
             onAddWireGuide={addWireGuide}
             onPortClick={onPortClick}
-            onFuseClick={cyclePartFuse}
+            onNotice={setNotice}
+            onFuseClick={(uid2, channel) => setMenu({ ...pointerRef.current, kind: 'fuse', uid: uid2, channel })}
             onBackgroundClick={() => {
               if (pendingInlineWireId) setPendingInlineWireId(null);
               else if (pendingFrom) setPendingFrom(null);
@@ -1574,7 +1688,7 @@ function Workspace({ initial, backend, message, recovery }: WorkspaceSession) {
             <div className="absolute bottom-3 right-3 z-10 max-h-[calc(100%-24px)] w-80 max-w-[calc(100%-24px)] overflow-y-auto rounded-lg border border-slate-200 bg-white p-3 text-xs text-slate-600 shadow-lg" role="dialog" aria-label="快捷键">
               <div className="mb-2 text-[13px] font-semibold text-slate-800">快捷键与操作</div>
               <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1">
-                {SHORTCUTS.map(([keys, action]) => (
+                {SHORTCUTS.map(([keys, action]) => [keyLabel(keys), action]).map(([keys, action]) => (
                   <div key={keys} className="contents">
                     <dt className="whitespace-nowrap"><kbd className="rounded border border-slate-200 bg-slate-50 px-1 text-xs text-slate-700">{keys}</kbd></dt>
                     <dd>{action}</dd>
@@ -1589,11 +1703,11 @@ function Workspace({ initial, backend, message, recovery }: WorkspaceSession) {
           </button>}
           <div className="editor-toolbar absolute right-2 top-2 z-10 flex items-center gap-1.5" data-export-ignore="true">
             <div className="flex h-9 items-center gap-0.5 rounded-lg border border-black/5 bg-white/90 px-0.5 shadow-sm backdrop-blur" role="group" aria-label="历史与视图">
-              <ToolBtn icon onClick={undo} disabled={!history.canUndo} title="撤销 (Ctrl/Cmd+Z)"><Undo2 aria-hidden="true" /></ToolBtn>
-              <ToolBtn icon onClick={redo} disabled={!history.canRedo} title="重做 (Ctrl/Cmd+Shift+Z 或 Ctrl+Y)"><Redo2 aria-hidden="true" /></ToolBtn>
+              <ToolBtn icon onClick={undo} disabled={!history.canUndo} title={`撤销 (${keyLabel('Ctrl+Z')})`}><Undo2 aria-hidden="true" /></ToolBtn>
+              <ToolBtn icon onClick={redo} disabled={!history.canRedo} title={`重做 (${keyLabel('Ctrl+Shift+Z')})`}><Redo2 aria-hidden="true" /></ToolBtn>
               <ToolMenu label="视图" title="视图" icon={<Settings2 aria-hidden="true" />} items={[
                 { label: posterMode ? '退出出图模式' : '出图模式', hint: 'P', onSelect: togglePosterMode },
-                { label: showPartLabels ? '隐藏器件标签' : '显示器件标签', onSelect: () => setShowPartLabels(!showPartLabels) },
+                { label: showPartLabels ? '隐藏器件标签' : '显示器件标签', onSelect: () => togglePartLabels() },
                 { label: showGrid ? '隐藏网格' : '显示网格', onSelect: () => setShowGrid(!showGrid) },
                 { label: backgroundPanelOpen ? '完成调整底盘图' : '调整底盘图', divider: true, disabled: !backgroundImage, onSelect: () => {
                   setBackgroundPanelOpen(!backgroundPanelOpen);
@@ -1605,11 +1719,34 @@ function Workspace({ initial, backend, message, recovery }: WorkspaceSession) {
             <ToolMenu label="导出" title="导出" showLabel icon={<Download className="h-4 w-4" aria-hidden="true" />}
               trigger="flex h-9 items-center gap-1.5 rounded-lg bg-accent-700 px-3 text-[13px] font-medium text-white shadow-sm hover:bg-accent-800"
               items={[
-                { label: '导出 PNG', onSelect: exportPNG },
+                { label: '导出 PNG', disabled: parts.length === 0 && !backgroundImage && annotations.length === 0, onSelect: exportPNG },
                 { label: bomExportBusy ? 'BOM 导出中…' : '导出 BOM (Excel)', disabled: bomExportBusy || !bomHasContent, onSelect: () => { void exportBOM(); } },
-                { label: '导出工程文件', hint: 'Ctrl+S', divider: true, onSelect: saveSourceFile },
               ]} />
           </div>
+          {placing && placingDef && placingSize && ghost && (
+            <div className="pointer-events-none absolute z-10 opacity-60" style={{ left: ghost.x - placingSize.w * view.k / 2, top: ghost.y - placingSize.h * view.k / 2 }}>
+              <PartArtwork def={placingDef} width={placingSize.w * view.k} height={placingSize.h * view.k} stretchToFit />
+            </div>
+          )}
+          {placing && <div role="status" className="pointer-events-none absolute left-1/2 top-3 z-20 -translate-x-1/2 whitespace-nowrap rounded-lg bg-slate-900 px-3 py-1.5 text-[13px] text-white shadow-sm">点击画布放置，Esc 取消</div>}
+          {!placing && bypass && (
+            <button type="button" role="alert" onClick={() => selectConnection(cables.get(bypass.id)?.[0].id ?? bypass.id)} title="选中这根导线"
+              className="absolute left-1/2 top-14 z-20 -translate-x-1/2 whitespace-nowrap rounded-lg border border-red-200 bg-white px-3 py-1.5 text-[13px] font-medium text-red-700 shadow-sm hover:bg-red-50 lg:top-3">
+              电池未经 120A 主断路器
+            </button>
+          )}
+          {parts.length === 0 && annotations.length === 0 && !backgroundImage && !pendingFrom && !placing && (
+            <div className="pointer-events-none absolute inset-0 flex items-center justify-center" data-export-ignore="true">
+              <div className="pointer-events-auto text-center">
+                <p className="text-[15px] font-medium text-slate-800">先放器件，再从端口拉出导线</p>
+                <p className="mt-2 text-[13px] text-slate-600">
+                  <button type="button" className="font-medium text-slate-900 underline underline-offset-4" onClick={() => { void loadDemo(); }}>打开控制系统示例</button>
+                  <span className="mx-2">或</span>
+                  <button type="button" className="font-medium text-slate-900 underline underline-offset-4" onClick={() => sourceInputRef.current?.click()}>导入工程</button>
+                </p>
+              </div>
+            </div>
+          )}
           {/* Notices float over the canvas bottom edge so they never resize the drawing. */}
           {notice && !persistence.error && (
             <div className="pointer-events-none absolute inset-x-0 bottom-3 z-20 flex justify-center px-3">
@@ -1623,10 +1760,12 @@ function Workspace({ initial, backend, message, recovery }: WorkspaceSession) {
               </div>
             </div>
           )}
-          {!pendingFrom && <SelectionToolbar containerRef={canvasAreaRef} count={selCount} actions={selectionActions}
+          {menu && <ContextMenu x={menu.x} y={menu.y} onClose={() => setMenu(null)}
+            label={menu.kind === 'fuse' ? `CH ${menu.channel} 保险丝` : '画布操作'} items={menu.kind === 'fuse' ? fuseItems(menu.uid, menu.channel) : canvasItems} />}
+          {!pendingFrom && !placing && <SelectionToolbar containerRef={canvasAreaRef} count={selCount} actions={selectionActions}
             extra={selectedWires.size > 0 && selectedParts.size === 0 ? <ToolMenu label="导线颜色" title="导线颜色"
-              icon={<span className="h-3.5 w-3.5 rounded-full ring-1 ring-black/15" style={{ background: selectedWire?.color ?? wireColor }} />}
-              items={WIRE_COLORS.map(({ c, n }) => ({ label: `${n}色`, swatch: c, onSelect: () => onPickColor(c) }))} /> : undefined} />}
+              icon={<span className="h-3.5 w-3.5 rounded-full ring-1 ring-black/15" style={{ background: selectedWire?.color ?? '#94a3b8' }} />}
+              items={WIRE_COLORS.map(({ c, n }) => ({ label: `${n}色`, swatch: c, onSelect: () => recolorSelected(c) }))} /> : undefined} />}
         </div>
 
       {persistence.error && <div className="flex shrink-0 flex-wrap items-center gap-3 border-t border-slate-200 bg-white px-3 py-1.5 text-[13px] text-red-600" role="alert">
@@ -1693,8 +1832,6 @@ function Workspace({ initial, backend, message, recovery }: WorkspaceSession) {
             { label: '重命名页面', onSelect: renameActiveProject },
             { label: '复制页面', onSelect: duplicateActiveProject },
             { label: '删除页面', disabled: projects.length <= 1, danger: true, onSelect: deleteActiveProject },
-            { label: '复制选中', divider: true, hint: 'Ctrl+C', disabled: selCount === 0, onSelect: copySelection },
-            { label: '粘贴', hint: 'Ctrl+V', disabled: !clipboard, onSelect: pasteSelection },
           ]} />
         </div>
         </div>
@@ -1707,20 +1844,17 @@ function Workspace({ initial, backend, message, recovery }: WorkspaceSession) {
             { label: '标题栏与图例', onSelect: () => addAnnotation('title'),
               disabled: annotations.some((item) => item.kind === 'title'), hint: '每页一个' },
           ]} />
-          <ToolMenu label="新导线颜色" title="新导线颜色"
-            icon={<span className="h-4 w-4 rounded-full ring-1 ring-black/15" style={{ background: wireColor }} />}
-            items={WIRE_COLORS.map(({ c, n }) => ({ label: `${n}色`, swatch: c, hint: wireColor === c ? '当前' : undefined, onSelect: () => setWireColor(c) }))} />
         </div>
         <div className="flex min-w-0 flex-1 items-center justify-end gap-2">
           {pendingInlineWireId && selectedWire?.id === pendingInlineWireId && <span className="truncate whitespace-nowrap text-accent-700">放置{INLINE_CONNECTOR_STYLES[inlineKind].label}</span>}
           <span className={`hidden shrink-0 whitespace-nowrap xl:inline ${persistence.error ? 'text-red-600' : 'text-slate-500'}`} role="status">{persistence.status}</span>
           <div className="zoom-controls editor-toolbar flex shrink-0 items-center gap-0.5" role="group" aria-label="缩放">
-            <div className="hidden items-center gap-0.5 sm:flex">
-              <ToolBtn icon onClick={() => zoomBy(1 / 1.25)} disabled={view.k <= ZOOM_MIN} title="缩小 (Ctrl+-)"><Minus aria-hidden="true" /></ToolBtn>
-              <ToolBtn onClick={() => zoomTo(1)} title="缩放到 100% (Ctrl+1)"><span className="min-w-9 tabular-nums">{Math.round(view.k * 100)}%</span></ToolBtn>
-              <ToolBtn icon onClick={() => zoomBy(1.25)} disabled={view.k >= ZOOM_MAX} title="放大 (Ctrl+=)"><Plus aria-hidden="true" /></ToolBtn>
+            <div className="hidden items-center gap-0.5 xl:flex">
+              <ToolBtn icon onClick={() => zoomBy(1 / 1.25)} disabled={view.k <= ZOOM_MIN} title={`缩小 (${keyLabel('Ctrl+-')})`}><Minus aria-hidden="true" /></ToolBtn>
+              <ToolBtn onClick={() => zoomTo(1)} title={`缩放到 100% (${keyLabel('Ctrl+1')})`}><span className="min-w-9 tabular-nums">{Math.round(view.k * 100)}%</span></ToolBtn>
+              <ToolBtn icon onClick={() => zoomBy(1.25)} disabled={view.k >= ZOOM_MAX} title={`放大 (${keyLabel('Ctrl+=')})`}><Plus aria-hidden="true" /></ToolBtn>
             </div>
-            <ToolBtn icon onClick={() => fitView()} disabled={parts.length === 0 && annotations.length === 0 && !backgroundImage} title="适应视图，显示全部内容 (Ctrl+0)"><Maximize aria-hidden="true" /></ToolBtn>
+            <ToolBtn icon onClick={() => fitView()} disabled={parts.length === 0 && annotations.length === 0 && !backgroundImage} title={`适应视图，显示全部内容 (${keyLabel('Ctrl+0')})`}><Maximize aria-hidden="true" /></ToolBtn>
             <ToolBtn icon onClick={() => setShowShortcuts((open) => !open)} active={showShortcuts} title="快捷键"><Keyboard aria-hidden="true" /></ToolBtn>
           </div>
         </div>
@@ -1796,7 +1930,6 @@ function Workspace({ initial, backend, message, recovery }: WorkspaceSession) {
             partDefs={partDefs}
             pendingFrom={pendingFrom}
             onPortClick={onPortClick}
-            onSelectWire={selectConnection}
             onPartChange={(changes) => {
               const nextDef = changes.partId ? partDefs.get(changes.partId) : undefined;
               if (nextDef) {
@@ -1828,21 +1961,22 @@ function Workspace({ initial, backend, message, recovery }: WorkspaceSession) {
 }
 
 const SHORTCUTS: Array<[string, string]> = [
-  ['点击 / 拖拽端口', '开始连线，拖到绿圈端口松开即连接'],
-  ['Shift / Ctrl + 点击', '加选或取消选择'],
+  ['点击 / 拖拽端口', '开始连线，拖到蓝圈端口松开即连接'],
+  ['Shift / Ctrl 点击', '加选或取消选择'],
   ['空白处拖动', '框选；按住 Shift 追加'],
-  ['Ctrl + A', '全选当前页面'],
-  ['Ctrl + Z / Ctrl + Y', '撤销 / 重做'],
-  ['Ctrl + C / Ctrl + V', '复制 / 粘贴'],
-  ['Ctrl + O / Ctrl + S', '导入工程 / 导出工程'],
-  ['Delete', '删除选中'],
+  ['Ctrl+A', '全选当前页面'],
+  ['Ctrl+Z / Ctrl+Shift+Z', '撤销 / 重做'],
+  ['Ctrl+C / Ctrl+V', '复制 / 粘贴'],
+  ['Ctrl+O / Ctrl+S', '导入工程 / 导出工程'],
+  ['Delete', IS_MAC ? '删除选中的导线或器件（键盘上的 delete 键）' : '删除选中的导线或器件'],
+  [IS_MAC ? '双指点按' : '右键', '打开操作菜单'],
   ['方向键', '微移 1 mm（Shift 10 mm）'],
   ['R / L', '旋转 90° / 锁定'],
-  ['滚轮 · 触控板捏合', '以光标为中心缩放'],
-  ['触控板双指 · 中键 · 空格拖动', '平移画布'],
-  ['Ctrl + = / -', '放大 / 缩小'],
-  ['Ctrl + 0 · F', '适应视图'],
-  ['Ctrl + 1', '缩放到 100%'],
+  ['双指捏合 · Ctrl+滚动', '以光标为中心缩放'],
+  ['滚动 · 空格拖动', '平移画布'],
+  ['Ctrl+= / -', '放大 / 缩小'],
+  ['Ctrl+0 · F', '适应视图'],
+  ['Ctrl+1', '缩放到 100%'],
   ['P', '切换出图模式'],
   ['Esc', '取消连线 / 取消选择'],
   ['触屏 · 单指拖空白处', '平移画布'],

@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { cylinderBores, MANIFOLD_STATIONS } from '../lib/pneumatics';
 import {
   BookOpen,
@@ -14,9 +15,9 @@ import {
   X,
   Zap,
 } from 'lucide-react';
+import Inspector from './Inspector';
 import type { FuseRating, PartDef, PlacedPart, Wire, WireEnd } from '../lib/wiring';
 import { BUILTIN_PARTS, FUSE_COLOR, PORT_TYPE_COLOR, allowedFuseRatings, cablePort, cablePorts, isPhysicalSize, partDimensions, partSize } from '../lib/wiring';
-import ConnectionList from './ConnectionList';
 
 interface Props {
   part: PlacedPart;
@@ -29,7 +30,6 @@ interface Props {
   partDefs?: ReadonlyMap<string, PartDef>;
   pendingFrom?: WireEnd | null;
   onPortClick?: (end: WireEnd) => void;
-  onSelectWire?: (id: string) => void;
 }
 
 function FuseRow({
@@ -158,13 +158,26 @@ function CylinderPicker({ def, disabled, onSelect }: { def: PartDef; disabled: b
   );
 }
 
-export default function PropertiesPanel({ part, def, onPartChange, onFuseChange, onClose, parts, wires, partDefs, pendingFrom, onPortClick, onSelectWire }: Props) {
+const PORTS_SHOWN = 6;
+
+export default function PropertiesPanel({ part, def, onPartChange, onFuseChange, onClose, parts, wires, partDefs, pendingFrom, onPortClick }: Props) {
   const installed = Object.keys(part.fuses ?? {}).length;
   const channelCount = def.fuseChannels ?? 0;
   const displayName = part.customName?.trim() || def.name;
   const dimensions = partDimensions(def, part);
   const ports = cablePorts(def);
-  const relatedWires = wires?.filter((wire) => wire.a.uid === part.uid || wire.b.uid === part.uid);
+  const [allPorts, setAllPorts] = useState(false);
+  const visiblePorts = allPorts ? ports : ports.slice(0, PORTS_SHOWN);
+  /** Where each port leads, e.g. 'PDH · CH 3 (+/-)'. */
+  const destinations = new Map<string, string>();
+  for (const wire of wires ?? []) for (const [own, far] of [[wire.a, wire.b], [wire.b, wire.a]]) {
+    const raw = own.uid === part.uid && def.ports.find((port) => port.id === own.portId);
+    const farPart = raw && parts?.find((item) => item.uid === far.uid);
+    const farDef = farPart && partDefs?.get(farPart.partId);
+    const farPort = farDef && farDef.ports.find((port) => port.id === far.portId);
+    if (raw && farPart && farDef && farPort) destinations.set(cablePort(def, raw).id,
+      `${farPart.customName?.trim() || farDef.name} · ${cablePort(farDef, farPort).label}`);
+  }
   const resize = (sizeMm?: PlacedPart['sizeMm']) => {
     if (part.locked || (sizeMm && !isPhysicalSize(sizeMm))) return;
     const previous = partSize(def, part);
@@ -172,7 +185,7 @@ export default function PropertiesPanel({ part, def, onPartChange, onFuseChange,
     onPartChange({ sizeMm, x: part.x + (previous.w - next.w) / 2, y: part.y + (previous.h - next.h) / 2 });
   };
   return (
-    <aside aria-label="器件属性" className="absolute inset-y-2 right-2 z-30 flex w-72 shrink-0 flex-col overflow-hidden rounded-xl border border-black/5 bg-white shadow-xl lg:static lg:h-full lg:z-auto lg:shadow-sm">
+    <Inspector label="器件属性">
       <div className="flex min-h-16 shrink-0 items-center gap-2 border-b border-slate-200 px-4 py-3">
         <CircuitBoard className="h-4 w-4 text-accent-600" aria-hidden="true" />
         <div className="min-w-0 flex-1">
@@ -192,24 +205,22 @@ export default function PropertiesPanel({ part, def, onPartChange, onFuseChange,
       <div className="flex-1 overflow-y-auto px-3 pb-4">
         {onPortClick && <section className="border-b border-slate-100 py-3">
           <div className="mb-2 flex items-center gap-2"><CircleDot className="h-4 w-4 text-accent-700" aria-hidden="true" /><h3 className="text-[13px] font-semibold text-slate-700">接线端口</h3></div>
-          <div className="max-h-60 space-y-0.5 overflow-y-auto">
-            {ports.map((port) => {
+          <div className="space-y-0.5">
+            {visiblePorts.map((port) => {
               const isStart = pendingFrom?.uid === part.uid && pendingFrom.portId === port.id;
-              const connected = relatedWires?.some((wire) => [wire.a, wire.b].some((end) => {
-                const raw = def.ports.find((candidate) => candidate.id === end.portId);
-                return end.uid === part.uid && raw && cablePort(def, raw).id === port.id;
-              }));
+              const destination = destinations.get(port.id);
               return <button key={port.id} type="button" onClick={() => onPortClick({ uid: part.uid, portId: port.id })} aria-pressed={isStart}
                 aria-label={`${isStart ? '取消起点' : pendingFrom ? '连接到' : '开始接线'} ${displayName} ${port.label}`}
                 className={`flex min-h-9 w-full items-center gap-2 rounded px-2 py-2 text-left text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-600 ${isStart ? 'bg-accent-50 text-accent-800' : 'text-slate-600 hover:bg-slate-50'}`}>
                 <span className="h-2 w-2 shrink-0 rounded-full border border-black/10" style={{ background: PORT_TYPE_COLOR[port.type] }} aria-hidden="true" />
-                <span className="min-w-0 flex-1 break-words">{port.label}</span>
-                <span className={`shrink-0 text-xs ${isStart ? 'text-accent-700' : 'text-slate-500'}`}>{isStart ? '起点' : connected ? '已连接' : ''}</span>
+                <span className="shrink-0">{port.label}</span>
+                <span className={`min-w-0 flex-1 truncate text-right ${isStart ? 'text-accent-700' : 'text-slate-500'}`} title={destination}>{isStart ? '起点' : destination ?? ''}</span>
               </button>;
             })}
           </div>
+          {ports.length > PORTS_SHOWN && <button type="button" onClick={() => setAllPorts(!allPorts)}
+            className="mt-1 h-7 px-2 text-xs text-slate-500 hover:text-slate-900">{allPorts ? '收起' : `显示全部 ${ports.length} 个`}</button>}
         </section>}
-        {relatedWires && onSelectWire && parts && partDefs && <div className="border-b border-slate-100"><ConnectionList wires={relatedWires} parts={parts} partDefs={partDefs} onSelectWire={onSelectWire} title="当前器件连接" /></div>}
         {def.cylinder && <CylinderPicker def={def} disabled={Boolean(part.locked)} onSelect={(partId) => onPartChange({ partId, sizeMm: undefined })} />}
         {def.variantOf && def.view && <ViewPicker part={part} def={def} onChange={onPartChange} />}
         {def.stations && <ManifoldPicker def={def} disabled={Boolean(part.locked)} onSelect={(partId) => onPartChange({ partId, sizeMm: undefined })} />}
@@ -359,7 +370,7 @@ export default function PropertiesPanel({ part, def, onPartChange, onFuseChange,
         {channelCount > 0 && (
           <section className="py-3">
             <div className="flex items-center gap-2 pb-2">
-              <Zap className="h-4 w-4 text-amber-600" aria-hidden="true" />
+              <Zap className="h-4 w-4 text-accent-600" aria-hidden="true" />
               <span className="text-[13px] font-semibold text-slate-700">通道保险丝</span>
               <span className="ml-auto text-xs tabular-nums text-slate-500">{installed}/{channelCount}</span>
             </div>
@@ -376,6 +387,6 @@ export default function PropertiesPanel({ part, def, onPartChange, onFuseChange,
           </section>
         )}
       </div>
-    </aside>
+    </Inspector>
   );
 }

@@ -3,19 +3,13 @@ import { ChevronDown, FileText, PanelLeftClose } from 'lucide-react';
 import ToolMenu from './ToolMenu';
 import type { ToolMenuItem } from './ToolMenu';
 
-export type SidebarTab = 'library' | 'connections';
-
-const TABS: Array<[SidebarTab, string]> = [['library', '器件库'], ['connections', '连接']];
-
-/** Left column on the window background: project switcher, library/connections, file menu. */
-export default function Sidebar({ projectName, projectItems, fileItems, tab, onTabChange, onCollapse, renameField, children }: {
+/** Left column on the window background: project switcher, part library, file menu. */
+export default function Sidebar({ projectName, projectItems, fileItems, onCollapse, renameField, children }: {
   projectName: string;
   /** Shown instead of the project menu while the project is being renamed. */
   renameField?: ReactNode;
   projectItems: ToolMenuItem[];
   fileItems: ToolMenuItem[];
-  tab: SidebarTab;
-  onTabChange: (tab: SidebarTab) => void;
   onCollapse: () => void;
   children: ReactNode;
 }) {
@@ -32,15 +26,7 @@ export default function Sidebar({ projectName, projectItems, fileItems, tab, onT
           <PanelLeftClose className="h-4 w-4" aria-hidden="true" />
         </button>
       </div>
-      <div className="mx-1 mb-2 grid shrink-0 grid-cols-2 rounded-lg bg-black/5 p-0.5" role="tablist" aria-label="侧栏内容">
-        {TABS.map(([key, label]) => (
-          <button key={key} type="button" role="tab" aria-selected={tab === key} onClick={() => onTabChange(key)}
-            className={`h-7 rounded-md text-[13px] transition-colors ${tab === key ? 'bg-white font-medium text-slate-900 shadow-sm' : 'text-slate-500 hover:text-slate-800'}`}>
-            {label}
-          </button>
-        ))}
-      </div>
-      <div className="min-h-0 flex-1" role="tabpanel">{children}</div>
+      <div className="min-h-0 flex-1">{children}</div>
       <div className="shrink-0 px-1 pt-1">
         <ToolMenu label="文件" title="导入、示例与设置" items={fileItems} showLabel
           icon={<FileText className="h-4 w-4" aria-hidden="true" />}

@@ -7,7 +7,8 @@ import PartArtwork from './PartArtwork';
 
 interface Props {
   defs: PartDef[];
-  onAdd: (partId: string) => void;
+  /** `auto` places the part straight away (keyboard, touch) instead of attaching it to the pointer. */
+  onAdd: (partId: string, auto: boolean) => void;
   onDeleteCustom: (partId: string) => void;
   usedPartIds?: ReadonlySet<string>;
 }
@@ -99,7 +100,7 @@ function PartCard({
   inUse,
 }: {
   def: PartDef;
-  onAdd: (id: string) => void;
+  onAdd: (id: string, auto: boolean) => void;
   onDelete?: (id: string) => void;
   inUse?: boolean;
 }) {
@@ -112,7 +113,7 @@ function PartCard({
           event.dataTransfer.setData('application/x-wiresheet-part', def.id);
           event.dataTransfer.effectAllowed = 'copy';
         }}
-        onClick={() => onAdd(def.id)}
+        onClick={(event) => onAdd(def.id, event.detail === 0 || window.matchMedia('(hover: none)').matches)}
         title={`添加 ${def.name}${LIBRARY_HINTS[def.id] ? `\n${LIBRARY_HINTS[def.id]}` : ''}`}
         aria-label={`添加 ${def.name}`}
         className="flex w-full cursor-grab flex-col rounded-lg text-left focus-visible:outline-none active:cursor-grabbing"
@@ -125,7 +126,7 @@ function PartCard({
       </button>
       {/* Shop / docs links sit on the picture's corner and appear on hover or focus (always shown on touch). */}
       {(def.productUrl || def.docsUrl) && (
-        <div className="absolute right-1 top-1 flex items-center gap-0.5 rounded-md bg-white/95 p-0.5 shadow-sm ring-1 ring-black/5 transition-opacity [@media(hover:hover)]:opacity-0 group-hover:opacity-100 group-focus-within:opacity-100">
+        <div className="absolute right-1 top-1 flex items-center gap-0.5 rounded-md bg-white/95 p-0.5 shadow-sm ring-1 ring-black/5 transition-opacity [@media(hover:none)]:hidden opacity-0 group-hover:opacity-100 group-focus-within:opacity-100">
           {def.productUrl && (
             <a
               href={def.productUrl}

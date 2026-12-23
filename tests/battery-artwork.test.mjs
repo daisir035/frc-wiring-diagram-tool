@@ -15,7 +15,7 @@ test('battery lettering keeps equal horizontal and vertical scale at default and
       const markup = renderToStaticMarkup(createElement(PartArtwork, { def, width: size.w, height: size.h, stretchToFit: true }));
       const [, drawingWidth, drawingHeight] = markup.match(/viewBox="0 0 ([\d.]+) ([\d.]+)"/);
       assert.equal(size.w / Number(drawingWidth), size.h / Number(drawingHeight), 'text is not stretched along one axis');
-      assert.deepEqual([...markup.matchAll(/<text\b[^>]*>(.*?)<\/text>/g)].map((match) => match[1]), ['MK', '12V 18Ah', '+', '−']);
+      assert.deepEqual([...markup.matchAll(/<text\b[^>]*>(.*?)<\/text>/g)].map((match) => match[1]), ['12V']);
       const pads = [...markup.matchAll(/<rect\b([^>]*)>/g)].slice(-2);
       pads.forEach((pad, index) => {
         const attr = (name) => Number(pad[1].match(new RegExp(`\\b${name}="([^"]+)"`))[1]);
